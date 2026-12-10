@@ -1,0 +1,13 @@
+# Replace the @handles with the four real GitHub usernames before enabling "Require review from Code Owners".
+*                  @M1-github
+/frontend/         @M1-github
+/core-api/         @M2-github
+/supplier-sim/     @M2-github
+/schema.sql        @M2-github @M3-github
+/agent-service/    @M3-github @M4-github
+/tests/            @M4-github
+/seed/             @M4-github
+/contracts/        @M1-github @M2-github @M3-github
+/DESIGN.md         @M1-github
+/docker-compose*.yml @M2-github
+/.github/          @M1-github

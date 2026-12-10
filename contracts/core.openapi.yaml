@@ -1,0 +1,507 @@
+openapi: 3.0.3
+info:
+  title: ProcureFlow Core API
+  version: 0.1.0
+  description: |
+    Contract between Browser <-> Core (tag ui) and Agent <-> Core (tag internal) plus Simulator -> Core webhooks.
+    Frozen at milestone M0 (Dec 12). Changes need a PR approved by M1, M2 and M3 (see CODEOWNERS).
+    Mock: `npx @stoplight/prism-cli mock contracts/core.openapi.yaml -p 4010`   (Prism returns the `example` blocks)
+    Real-time events are NOT in OpenAPI: SignalR hub `/hubs/events`, payloads in events.schema.json.
+servers:
+  - {url: "http://localhost:8080", description: docker-compose}
+  - {url: "http://localhost:4010", description: Prism mock}
+tags:
+  - {name: ui, description: "Browser endpoints, Bearer JWT (guest workspace token)"}
+  - {name: internal, description: "Agent tool endpoints, X-Service-Token + X-Workspace-Id"}
+  - {name: webhooks, description: "Supplier Simulator callbacks, HMAC signed"}
+security: [{bearerAuth: []}]
+paths:
+  /healthz:
+    get:
+      tags: [ui]
+      operationId: health
+      security: []
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Health"}}}}
+  /api/workspaces:
+    post:
+      tags: [ui]
+      operationId: createWorkspace
+      summary: Create an isolated, seeded guest workspace (one per judge/browser session)
+      security: []
+      responses:
+        "201":
+          description: Workspace created and seeded
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WorkspaceSession"}
+              example: {workspace_id: "11111111-1111-4111-8111-111111111111", token: "eyJhbGciOi...", expires_at: "2026-12-19T09:00:00Z", sample_goals: ["Restock for next week's orders, budget Rp 50M, prefer suppliers with under 3-day lead time"]}
+        "429": {$ref: "#/components/responses/TooMany"}
+  /api/workspaces/reset:
+    post:
+      tags: [ui]
+      operationId: resetWorkspace
+      summary: 1-click reset to the seeded demo state (cancels any active run)
+      responses:
+        "200": {description: Reset done, content: {application/json: {schema: {type: object, properties: {reset_at: {type: string, format: date-time}}}}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /api/overview:
+    get:
+      tags: [ui]
+      operationId: getOverview
+      summary: Dashboard numbers + current shortfalls (what the agent will see)
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Overview"}}}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /api/suppliers:
+    get:
+      tags: [ui]
+      operationId: listSuppliers
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Supplier"}}}}}}}
+  /api/products:
+    get:
+      tags: [ui]
+      operationId: listProducts
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Product"}}}}}}}
+  /api/orders:
+    get:
+      tags: [ui]
+      operationId: listOrders
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/OrderSummary"}}}}}}}
+  /api/purchase-orders:
+    get:
+      tags: [ui]
+      operationId: listPurchaseOrders
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/PurchaseOrder"}}}}}}}
+  /api/purchase-orders/{poId}:
+    get:
+      tags: [ui]
+      operationId: getPurchaseOrder
+      parameters: [{name: poId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/PurchaseOrder"}}}}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/runs:
+    post:
+      tags: [ui]
+      operationId: startRun
+      summary: Start an agent run from a natural-language goal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/StartRunRequest"}
+            example: {goal: "Restock for next week's orders, budget Rp 50M, prefer suppliers with under 3-day lead time"}
+      responses:
+        "202":
+          description: Accepted; follow progress on the SignalR hub
+          content: {application/json: {schema: {$ref: "#/components/schemas/RunRef"}, example: {run_id: "22222222-2222-4222-8222-222222222222", status: queued}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "429": {$ref: "#/components/responses/TooMany"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+    get:
+      tags: [ui]
+      operationId: listRuns
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Run"}}}}}}}
+  /api/runs/{runId}:
+    get:
+      tags: [ui]
+      operationId: getRun
+      parameters: [{$ref: "#/components/parameters/RunId"}]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Run"}}}}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/runs/{runId}/cancel:
+    post:
+      tags: [ui]
+      operationId: cancelRun
+      parameters: [{$ref: "#/components/parameters/RunId"}]
+      responses:
+        "200": {description: Cancelled, content: {application/json: {schema: {$ref: "#/components/schemas/RunRef"}}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/runs/{runId}/events:
+    get:
+      tags: [ui]
+      operationId: listRunEvents
+      summary: Catch-up after reconnect or gap detection (events.schema.json items)
+      parameters: [{$ref: "#/components/parameters/RunId"}, {$ref: "#/components/parameters/AfterSeq"}]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/RunEvent"}}, last_seq: {type: integer}}}}}}
+  /api/gates/{gateId}:
+    get:
+      tags: [ui]
+      operationId: getGate
+      parameters: [{$ref: "#/components/parameters/GateId"}]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Gate"}}}}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/gates/{gateId}/select-plan:
+    post:
+      tags: [ui]
+      operationId: selectPlan
+      summary: Switch the draft to cheapest / fastest / balanced. Recomputes payload_hash, revision+1.
+      parameters: [{$ref: "#/components/parameters/GateId"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [revision, plan_id], properties: {revision: {type: integer}, plan_id: {type: string, enum: [cheapest, fastest, balanced]}}}}}}
+      responses:
+        "200": {description: Updated gate, content: {application/json: {schema: {$ref: "#/components/schemas/Gate"}}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/gates/{gateId}/draft:
+    put:
+      tags: [ui]
+      operationId: editDraft
+      summary: Human edits quantities / swaps suppliers. Server re-prices from quotes, recomputes payload_hash, revision+1, clears approval.
+      parameters: [{$ref: "#/components/parameters/GateId"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/EditDraftRequest"}
+            example: {revision: 1, items: [{supplier_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", sku: "RICE-5KG", quantity: 310}]}
+      responses:
+        "200": {description: Updated gate (new payload_hash), content: {application/json: {schema: {$ref: "#/components/schemas/Gate"}}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+  /api/gates/{gateId}/approve:
+    post:
+      tags: [ui]
+      operationId: approveGate
+      summary: Approve exactly what the human saw (revision + payload_hash must match the current draft)
+      parameters: [{$ref: "#/components/parameters/GateId"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ApproveRequest"}
+            example: {revision: 1, payload_hash: "sha256:fb0a1f4261f4590900000000000000000000000000000000000000000000abcd", acknowledged_flags: ["NEW_SUPPLIER"]}
+      responses:
+        "200": {description: Approved; agent resumes, content: {application/json: {schema: {$ref: "#/components/schemas/ApprovalResult"}}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+  /api/gates/{gateId}/reject:
+    post:
+      tags: [ui]
+      operationId: rejectGate
+      summary: Reject with a comment; the agent replans under the new constraint (max 3 replans)
+      parameters: [{$ref: "#/components/parameters/GateId"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [comment], properties: {comment: {type: string, minLength: 1, maxLength: 500}}}, example: {comment: "No supplier slower than 2 days please"}}}}
+      responses:
+        "200": {description: Rejected, content: {application/json: {schema: {type: object, properties: {status: {type: string, example: rejected}, will_replan: {type: boolean}, replan_count: {type: integer}}}}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+
+  /internal/events:
+    post:
+      tags: [internal]
+      operationId: publishEvent
+      summary: Agent publishes a run event. Core assigns seq, persists, broadcasts via SignalR.
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [run_id, type, data], properties: {run_id: {type: string, format: uuid}, type: {type: string}, step_id: {type: string, nullable: true}, data: {type: object}}}}}}
+      responses:
+        "202": {description: Accepted, content: {application/json: {schema: {type: object, properties: {seq: {type: integer}}}}}}
+  /internal/tools/get-open-orders:
+    post:
+      tags: [internal]
+      operationId: toolGetOpenOrders
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {due_within_days: {type: integer, default: 7}}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {orders: {type: array, items: {$ref: "#/components/schemas/OrderSummary"}}}}}}}
+  /internal/tools/get-inventory:
+    post:
+      tags: [internal]
+      operationId: toolGetInventory
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {skus: {type: array, items: {type: string}}}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Product"}}}}}}}
+  /internal/tools/compute-shortfalls:
+    post:
+      tags: [internal]
+      operationId: toolComputeShortfalls
+      summary: Deterministic demand minus (on_hand + inbound) plus safety stock
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {due_within_days: {type: integer, default: 7}}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {shortfalls: {type: array, items: {$ref: "#/components/schemas/Shortfall"}}}}, example: {shortfalls: [{product_id: "dddddddd-0001-4ddd-8ddd-dddddddddddd", sku: RICE-5KG, demand: 520, on_hand: 90, inbound: 30, safety_stock: 0, quantity: 400}]}}}}
+  /internal/tools/get-supplier-catalog:
+    post:
+      tags: [internal]
+      operationId: toolGetSupplierCatalog
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [skus], properties: {skus: {type: array, items: {type: string}}}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {offers: {type: array, items: {$ref: "#/components/schemas/Offer"}}}}}}}
+  /internal/tools/request-quotes:
+    post:
+      tags: [internal]
+      operationId: toolRequestQuotes
+      summary: Core calls the Supplier Simulator /rfq; quotes come back asynchronously by webhook
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [run_id, skus], properties: {run_id: {type: string, format: uuid}, skus: {type: array, items: {type: string}}, supplier_ids: {type: array, items: {type: string, format: uuid}}}}}}}
+      responses:
+        "202": {description: RFQ dispatched, content: {application/json: {schema: {type: object, properties: {batch_id: {type: string, format: uuid}, expected: {type: integer}, status: {type: string}}}, example: {batch_id: "55555555-5555-4555-8555-555555555555", expected: 3, status: pending}}}}
+        "502": {$ref: "#/components/responses/Upstream"}
+  /internal/tools/quotes/{batchId}:
+    get:
+      tags: [internal]
+      operationId: toolGetQuotes
+      summary: Poll quote status (agent polls every 1 s, gives up after 20 s and continues with partial quotes)
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}, {name: batchId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/QuoteBatch"}}}}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /internal/tools/optimize:
+    post:
+      tags: [internal]
+      operationId: toolOptimize
+      summary: OR-Tools solve -> cheapest / fastest / balanced plans (formulation in DESIGN.md section 11)
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/OptimizeRequest"}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/OptimizeResponse"}}}}
+        "422": {$ref: "#/components/responses/Unprocessable"}
+        "504": {description: Solver exceeded 3 s; agent falls back to its greedy planner, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /internal/tools/policy-check:
+    post:
+      tags: [internal]
+      operationId: toolPolicyCheck
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {$ref: "#/components/schemas/ItemInput"}}, budget: {type: integer, format: int64}}}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {flags: {type: array, items: {$ref: "#/components/schemas/Flag"}}}}}}}
+  /internal/tools/gates:
+    post:
+      tags: [internal]
+      operationId: toolCreateGate
+      summary: Create the approval gate. Core recomputes flags + payload_hash itself (client values ignored). Agent then interrupts.
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CreateGateRequest"}
+      responses:
+        "201": {description: Gate created (status pending) and approval_required event published, content: {application/json: {schema: {$ref: "#/components/schemas/Gate"}}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /internal/tools/gates/{gateId}:
+    get:
+      tags: [internal]
+      operationId: toolGetGate
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}, {$ref: "#/components/parameters/GateId"}]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Gate"}}}}
+  /internal/tools/purchase-orders/commit:
+    post:
+      tags: [internal]
+      operationId: toolCommitPurchaseOrders
+      summary: "HITL-enforced mutation. Commits from the gate's stored draft ONLY if approved and hash matches (DESIGN.md section 10)."
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CommitRequest"}
+            example: {gate_id: "44444444-4444-4444-8444-444444444444", payload_hash: "sha256:f13b32b005be5a2a000000000000000000000000000000000000000000000000", idempotency_key: "run-2222/commit/1"}
+      responses:
+        "200": {description: Committed (or idempotent replay with already_committed=true), content: {application/json: {schema: {$ref: "#/components/schemas/CommitResult"}}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /internal/tools/purchase-orders/send:
+    post:
+      tags: [internal]
+      operationId: toolSendPurchaseOrders
+      summary: Send committed POs to the Supplier Simulator; acknowledgements return by webhook
+      security: [{serviceToken: []}]
+      parameters: [{$ref: "#/components/parameters/WorkspaceHeader"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [gate_id, idempotency_key], properties: {gate_id: {type: string, format: uuid}, idempotency_key: {type: string}}}}}}
+      responses:
+        "202": {description: Sent, content: {application/json: {schema: {type: object, properties: {sent: {type: array, items: {type: string, format: uuid}}}}}}}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "502": {$ref: "#/components/responses/Upstream"}
+  /webhooks/simulator/quotes:
+    post:
+      tags: [webhooks]
+      operationId: webhookQuotes
+      summary: One delivery per supplier. Verify X-Sim-Signature (HMAC-SHA256 of timestamp + "." + raw body), reject skew > 5 min, dedupe on X-Sim-Delivery-Id.
+      security: []
+      parameters: [{$ref: "#/components/parameters/SimSignature"}, {$ref: "#/components/parameters/SimTimestamp"}, {$ref: "#/components/parameters/SimDelivery"}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/QuoteWebhook"}}}}
+      responses:
+        "204": {description: Accepted}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /webhooks/simulator/po-ack:
+    post:
+      tags: [webhooks]
+      operationId: webhookPoAck
+      security: []
+      parameters: [{$ref: "#/components/parameters/SimSignature"}, {$ref: "#/components/parameters/SimTimestamp"}, {$ref: "#/components/parameters/SimDelivery"}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [po_id, workspace_id, status], properties: {po_id: {type: string, format: uuid}, workspace_id: {type: string, format: uuid}, status: {type: string, enum: [acknowledged, rejected]}, supplier_ref_number: {type: string}, message: {type: string}}}}}}
+      responses:
+        "204": {description: Accepted}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+    serviceToken: {type: apiKey, in: header, name: X-Service-Token}
+  parameters:
+    WorkspaceHeader: {name: X-Workspace-Id, in: header, required: true, schema: {type: string, format: uuid}}
+    RunId: {name: runId, in: path, required: true, schema: {type: string, format: uuid}}
+    GateId: {name: gateId, in: path, required: true, schema: {type: string, format: uuid}}
+    AfterSeq: {name: after_seq, in: query, required: false, schema: {type: integer, minimum: 0, default: 0}}
+    SimSignature: {name: X-Sim-Signature, in: header, required: true, schema: {type: string, example: "sha256=ab12..."}}
+    SimTimestamp: {name: X-Sim-Timestamp, in: header, required: true, schema: {type: integer, format: int64}}
+    SimDelivery: {name: X-Sim-Delivery-Id, in: header, required: true, schema: {type: string}}
+  responses:
+    Unauthorized: {description: Missing/invalid credentials, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    NotFound: {description: Not found in this workspace, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    Conflict: {description: "State conflict: RUN_ALREADY_ACTIVE, REVISION_STALE, HASH_MISMATCH, GATE_NOT_APPROVED, GATE_NOT_PENDING, ALREADY_COMMITTED", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}, example: {error: {code: HASH_MISMATCH, message: "The plan changed since you reviewed it. Review the updated plan and approve again.", details: {current_hash: "sha256:..."}}}}}}
+    Unprocessable: {description: "Validation failed: VALIDATION_ERROR, MOQ_VIOLATION, CAPACITY_EXCEEDED, FLAGS_NOT_ACKNOWLEDGED, UNKNOWN_SKU", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    TooMany: {description: Rate limited or daily quota reached, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    Upstream: {description: Supplier Simulator / Agent unreachable, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    Unavailable: {description: Agent service unavailable, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties: {code: {type: string}, message: {type: string}, details: {type: object}, request_id: {type: string}}
+    Health: {type: object, properties: {status: {type: string, example: ok}, version: {type: string}, db: {type: string}, agent: {type: string}, simulator: {type: string}}}
+    Hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+    Money: {type: integer, format: int64, minimum: 0, description: "IDR, integer rupiah"}
+    WorkspaceSession:
+      type: object
+      required: [workspace_id, token, expires_at]
+      properties: {workspace_id: {type: string, format: uuid}, token: {type: string}, expires_at: {type: string, format: date-time}, sample_goals: {type: array, items: {type: string}}}
+    Supplier: {type: object, properties: {id: {type: string, format: uuid}, name: {type: string}, reliability: {type: number}, is_new: {type: boolean}, payment_terms: {type: string}}}
+    Product:
+      type: object
+      properties: {id: {type: string, format: uuid}, sku: {type: string}, name: {type: string}, unit: {type: string}, on_hand: {type: integer}, inbound: {type: integer}, safety_stock: {type: integer}, avg_price_90d: {$ref: "#/components/schemas/Money"}}
+    OrderSummary: {type: object, properties: {id: {type: string, format: uuid}, order_no: {type: string}, customer_name: {type: string}, due_date: {type: string, format: date}, status: {type: string}, lines: {type: array, items: {type: object, properties: {sku: {type: string}, quantity: {type: integer}}}}}}
+    Shortfall: {type: object, required: [sku, quantity], properties: {product_id: {type: string, format: uuid}, sku: {type: string}, demand: {type: integer}, on_hand: {type: integer}, inbound: {type: integer}, safety_stock: {type: integer}, quantity: {type: integer, minimum: 1, description: "units still to buy"}}}
+    Overview: {type: object, properties: {open_orders: {type: integer}, skus_below_demand: {type: integer}, shortfalls: {type: array, items: {$ref: "#/components/schemas/Shortfall"}}, active_run_id: {type: string, format: uuid, nullable: true}}}
+    Offer:
+      type: object
+      required: [supplier_id, product_id, sku, unit_price, moq, capacity, lead_time_days]
+      properties: {offer_id: {type: string, format: uuid}, supplier_id: {type: string, format: uuid}, product_id: {type: string, format: uuid}, sku: {type: string}, unit_price: {$ref: "#/components/schemas/Money"}, moq: {type: integer}, capacity: {type: integer}, lead_time_days: {type: integer}, reliability: {type: number}, source: {type: string, enum: [catalog, quote]}}
+    Item:
+      type: object
+      required: [supplier_id, product_id, sku, quantity, unit_price, lead_time_days]
+      properties: {supplier_id: {type: string, format: uuid}, supplier_name: {type: string}, product_id: {type: string, format: uuid}, sku: {type: string}, quantity: {type: integer, minimum: 0}, unit_price: {$ref: "#/components/schemas/Money"}, lead_time_days: {type: integer}, line_total: {$ref: "#/components/schemas/Money"}}
+    ItemInput:
+      type: object
+      required: [supplier_id, sku, quantity]
+      description: "Price and lead time are NEVER taken from the client; Core re-prices from the quote/catalog."
+      properties: {supplier_id: {type: string, format: uuid}, sku: {type: string}, quantity: {type: integer, minimum: 0}}
+    Flag:
+      type: object
+      required: [code, severity, message]
+      properties: {code: {type: string, enum: [PRICE_ANOMALY, NEW_SUPPLIER, NEAR_BUDGET, OVER_BUDGET, SINGLE_SOURCE, LATE_DELIVERY, UNCOVERED_DEMAND, MOQ_VIOLATION, CAPACITY_EXCEEDED]}, severity: {type: string, enum: [info, warn, high]}, message: {type: string}, evidence: {type: object}}
+    Constraints:
+      type: object
+      properties: {budget: {$ref: "#/components/schemas/Money"}, max_lead_time_days: {type: integer, nullable: true}, max_suppliers: {type: integer, default: 3}, overbuy_pct: {type: number, default: 0.10}, preferred_supplier_ids: {type: array, items: {type: string, format: uuid}}, excluded_supplier_ids: {type: array, items: {type: string, format: uuid}}}
+    BindingConstraint: {type: object, properties: {type: {type: string, enum: [budget, max_suppliers, capacity, moq, lead_time_filter, min_order_value]}, detail: {type: string}}}
+    Plan:
+      type: object
+      required: [plan_id, status, totals, items]
+      properties:
+        plan_id: {type: string, enum: [cheapest, fastest, balanced]}
+        status: {type: string, enum: [OPTIMAL, FEASIBLE, INFEASIBLE]}
+        duplicate_of: {type: string, nullable: true}
+        objective: {type: number}
+        totals: {type: object, properties: {total_cost: {$ref: "#/components/schemas/Money"}, lead_time_days: {type: integer}, supplier_count: {type: integer}, risk_weighted_spend: {type: integer, format: int64}, savings_vs_baseline: {type: integer, format: int64}, savings_pct: {type: number}}}
+        items: {type: array, items: {$ref: "#/components/schemas/Item"}}
+        uncovered: {type: array, items: {type: object, properties: {sku: {type: string}, quantity: {type: integer}}}}
+        binding_constraints: {type: array, items: {$ref: "#/components/schemas/BindingConstraint"}}
+    OptimizeRequest:
+      type: object
+      required: [constraints]
+      description: "Normal use: batch_id only. For tests/evals, pass shortfalls + offers to bypass the DB (deterministic)."
+      properties: {batch_id: {type: string, format: uuid}, constraints: {$ref: "#/components/schemas/Constraints"}, shortfalls: {type: array, items: {$ref: "#/components/schemas/Shortfall"}}, offers: {type: array, items: {$ref: "#/components/schemas/Offer"}}, time_limit_ms: {type: integer, default: 2000}}
+    OptimizeResponse:
+      type: object
+      required: [plans, baseline]
+      properties: {solver: {type: string, example: SCIP}, solve_ms: {type: integer}, baseline: {type: object, properties: {total_cost: {$ref: "#/components/schemas/Money"}, description: {type: string}}}, plans: {type: array, items: {$ref: "#/components/schemas/Plan"}}}
+    CreateGateRequest:
+      type: object
+      required: [run_id, plans, selected_plan_id, budget]
+      properties: {run_id: {type: string, format: uuid}, parent_gate_id: {type: string, format: uuid, nullable: true}, plans: {type: array, items: {$ref: "#/components/schemas/Plan"}}, selected_plan_id: {type: string, default: balanced}, budget: {$ref: "#/components/schemas/Money"}}
+    EditDraftRequest:
+      type: object
+      required: [revision, items]
+      properties: {revision: {type: integer, minimum: 1}, items: {type: array, items: {$ref: "#/components/schemas/ItemInput"}}}
+    ApproveRequest:
+      type: object
+      required: [revision, payload_hash]
+      properties: {revision: {type: integer, minimum: 1}, payload_hash: {$ref: "#/components/schemas/Hash"}, acknowledged_flags: {type: array, items: {type: string}, description: "Required for every flag with severity=high"}}
+    ApprovalResult:
+      type: object
+      properties: {gate_id: {type: string, format: uuid}, status: {type: string, example: approved}, payload_hash: {$ref: "#/components/schemas/Hash"}, approved_by: {type: string}, approved_at: {type: string, format: date-time}, approval_signature: {type: string}}
+    Gate:
+      type: object
+      required: [id, run_id, status, revision, payload_hash, items, total]
+      properties:
+        id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        parent_gate_id: {type: string, format: uuid, nullable: true}
+        sequence_no: {type: integer}
+        status: {type: string, enum: [pending, approved, rejected, committed, superseded, expired]}
+        revision: {type: integer}
+        selected_plan_id: {type: string}
+        payload_hash: {$ref: "#/components/schemas/Hash"}
+        total: {$ref: "#/components/schemas/Money"}
+        budget: {$ref: "#/components/schemas/Money"}
+        items: {type: array, items: {$ref: "#/components/schemas/Item"}}
+        plans: {type: array, items: {$ref: "#/components/schemas/Plan"}}
+        flags: {type: array, items: {$ref: "#/components/schemas/Flag"}}
+        acknowledged_flags: {type: array, items: {type: string}}
+        approved_by: {type: string, nullable: true}
+        approved_at: {type: string, format: date-time, nullable: true}
+        approval_signature: {type: string, nullable: true}
+        rejected_comment: {type: string, nullable: true}
+        expires_at: {type: string, format: date-time}
+    CommitRequest:
+      type: object
+      required: [gate_id, payload_hash, idempotency_key]
+      properties: {gate_id: {type: string, format: uuid}, payload_hash: {$ref: "#/components/schemas/Hash"}, idempotency_key: {type: string, maxLength: 128}}
+    CommitResult:
+      type: object
+      properties: {already_committed: {type: boolean}, payload_hash: {$ref: "#/components/schemas/Hash"}, purchase_orders: {type: array, items: {$ref: "#/components/schemas/PurchaseOrder"}}}
+    PurchaseOrder:
+      type: object
+      properties: {id: {type: string, format: uuid}, po_number: {type: string}, supplier_id: {type: string, format: uuid}, supplier_name: {type: string}, total: {$ref: "#/components/schemas/Money"}, status: {type: string, enum: [committed, sent, acknowledged, failed]}, committed_hash: {$ref: "#/components/schemas/Hash"}, items: {type: array, items: {$ref: "#/components/schemas/Item"}}, sent_at: {type: string, format: date-time, nullable: true}, acknowledged_at: {type: string, format: date-time, nullable: true}}
+    QuoteBatch:
+      type: object
+      properties: {batch_id: {type: string, format: uuid}, status: {type: string, enum: [pending, partial, complete, timeout]}, expected: {type: integer}, received: {type: integer}, quotes: {type: array, items: {$ref: "#/components/schemas/Quote"}}}
+    Quote:
+      type: object
+      properties: {supplier_id: {type: string, format: uuid}, product_id: {type: string, format: uuid}, sku: {type: string}, status: {type: string, enum: [quoted, out_of_stock, declined]}, unit_price: {type: integer, format: int64, nullable: true}, moq: {type: integer, nullable: true}, available_qty: {type: integer, nullable: true}, lead_time_days: {type: integer, nullable: true}, valid_until: {type: string, format: date-time, nullable: true}}
+    QuoteWebhook:
+      type: object
+      required: [batch_id, workspace_id, supplier_id, quotes]
+      properties: {batch_id: {type: string, format: uuid}, workspace_id: {type: string, format: uuid}, supplier_id: {type: string, format: uuid}, quotes: {type: array, items: {type: object, required: [sku, status], properties: {sku: {type: string}, status: {type: string, enum: [quoted, out_of_stock, declined]}, unit_price: {type: integer, format: int64}, moq: {type: integer}, available_qty: {type: integer}, lead_time_days: {type: integer}, valid_until: {type: string, format: date-time}}}}}
+    StartRunRequest: {type: object, required: [goal], properties: {goal: {type: string, minLength: 5, maxLength: 500}}}
+    RunRef: {type: object, properties: {run_id: {type: string, format: uuid}, status: {type: string}}}
+    Run:
+      type: object
+      properties: {id: {type: string, format: uuid}, goal: {type: string}, status: {type: string, enum: [queued, running, awaiting_approval, committing, completed, failed, cancelled]}, current_step: {type: string, nullable: true}, replan_count: {type: integer}, current_gate_id: {type: string, format: uuid, nullable: true}, parsed_spec: {type: object, nullable: true}, error: {type: object, nullable: true}, created_at: {type: string, format: date-time}, finished_at: {type: string, format: date-time, nullable: true}}
+    RunEvent: {type: object, description: "See events.schema.json", additionalProperties: true}

@@ -1,0 +1,6 @@
+api.{$DOMAIN} {
+	reverse_proxy core-api:8080
+}
+sim.{$DOMAIN} {
+	reverse_proxy supplier-sim:8081
+}

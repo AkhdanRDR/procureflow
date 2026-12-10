@@ -1,0 +1,106 @@
+# One command for the whole backend:  cp .env.example .env && docker compose up --build
+# Frontend runs separately (npm run dev) or on Vercel. All host ports bind to 127.0.0.1 (safe on a VPS too).
+name: procureflow
+
+x-service-env: &service-env
+  SERVICE_TOKEN: ${SERVICE_TOKEN:-dev-service-token-change-me}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: procureflow
+    ports: ["127.0.0.1:5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d procureflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  core-api:
+    build: ./core-api
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      <<: *service-env
+      ASPNETCORE_URLS: http://+:8080
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      DB_CONNECTION: Host=postgres;Port=5432;Database=procureflow;Username=core_svc;Password=${CORE_DB_PASSWORD:-core_dev_pw};Search Path=core
+      REDIS_URL: redis:6379
+      JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-at-least-32-characters-long}
+      APPROVAL_HMAC_KEY: ${APPROVAL_HMAC_KEY:-dev-approval-hmac-key-change-me}
+      SIM_WEBHOOK_SECRET: ${SIM_WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+      AGENT_BASE_URL: http://agent-service:8000
+      SIM_BASE_URL: http://supplier-sim:8081
+      CORE_PUBLIC_URL: ${CORE_INTERNAL_URL:-http://core-api:8080}   # URL the simulator uses for webhooks
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      CORS_ORIGIN_REGEX: ${CORS_ORIGIN_REGEX:-}
+      DEMO_SEED_PATH: /app/seed/demo-seed.json
+    volumes: ["./seed:/app/seed:ro"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+
+  supplier-sim:
+    build: ./supplier-sim
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["127.0.0.1:8081:8081"]
+    environment:
+      <<: *service-env
+      ASPNETCORE_URLS: http://+:8081
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      DB_CONNECTION: Host=postgres;Port=5432;Database=procureflow;Username=sim_svc;Password=${SIM_DB_PASSWORD:-sim_dev_pw};Search Path=simulator
+      SIM_WEBHOOK_SECRET: ${SIM_WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  agent-service:
+    build: ./agent-service
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      <<: *service-env
+      DATABASE_URL: postgresql://agent_svc:${AGENT_DB_PASSWORD:-agent_dev_pw}@postgres:5432/procureflow?options=-csearch_path%3Dagent
+      REDIS_URL: redis://redis:6379/0
+      CORE_BASE_URL: http://core-api:8080
+      LLM_PRIMARY: ${LLM_PRIMARY:-anthropic:claude-sonnet-5-5}
+      LLM_FALLBACK: ${LLM_FALLBACK:-anthropic:claude-haiku-5-5}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-15}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_CACHE_MODE: ${LLM_CACHE_MODE:-readwrite}   # off | readwrite | replay_only
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+volumes:
+  pgdata:

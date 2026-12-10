@@ -1,0 +1,56 @@
+openapi: 3.0.3
+info:
+  title: ProcureFlow Agent Service
+  version: 0.1.0
+  description: |
+    FastAPI + LangGraph. Called ONLY by Core (internal network). Auth: X-Service-Token.
+    Mock for Core development: `npx @stoplight/prism-cli mock contracts/agent.openapi.yaml -p 4011`
+servers: [{url: "http://localhost:8000"}]
+security: [{serviceToken: []}]
+paths:
+  /healthz:
+    get: {operationId: health, security: [], responses: {"200": {description: OK, content: {application/json: {schema: {type: object, properties: {status: {type: string}, llm: {type: string, example: primary}, checkpointer: {type: string}}}}}}}}
+  /runs:
+    post:
+      operationId: startRun
+      summary: Start a LangGraph run (idempotent on run_id). Returns immediately; progress is published to Core /internal/events.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/StartRun"}}}}
+      responses:
+        "202": {description: Accepted, content: {application/json: {schema: {type: object, properties: {run_id: {type: string, format: uuid}, status: {type: string, example: accepted}}}}}}
+        "409": {description: Run already exists, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /runs/{runId}/resume:
+    post:
+      operationId: resumeRun
+      summary: Resume after the approval gate (LangGraph Command(resume=...)). Idempotent on idempotency_key.
+      parameters: [{name: runId, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Resume"}}}}
+      responses:
+        "202": {description: Accepted, content: {application/json: {schema: {type: object, properties: {run_id: {type: string, format: uuid}, status: {type: string}}}}}}
+        "404": {description: Unknown run, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Run is not waiting at a gate, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /runs/{runId}:
+    get:
+      operationId: getRun
+      parameters: [{name: runId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {run_id: {type: string, format: uuid}, status: {type: string}, current_node: {type: string}, replan_count: {type: integer}, checkpoint_id: {type: string}}}}}}
+        "404": {description: Unknown run, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+  /runs/{runId}/cancel:
+    post:
+      operationId: cancelRun
+      parameters: [{name: runId, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        "202": {description: Cancel requested, content: {application/json: {schema: {type: object, properties: {status: {type: string}}}}}}
+components:
+  securitySchemes:
+    serviceToken: {type: apiKey, in: header, name: X-Service-Token}
+  schemas:
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    StartRun:
+      type: object
+      required: [run_id, workspace_id, goal]
+      properties: {run_id: {type: string, format: uuid}, workspace_id: {type: string, format: uuid}, goal: {type: string, minLength: 5, maxLength: 500}, replay_fixture: {type: string, nullable: true, description: "Demo mode: name of a recorded run to replay with no LLM calls"}}
+    Resume:
+      type: object
+      required: [gate_id, decision, idempotency_key]
+      properties: {gate_id: {type: string, format: uuid}, decision: {type: string, enum: [approved, rejected]}, comment: {type: string, nullable: true, maxLength: 500}, payload_hash: {type: string, nullable: true}, idempotency_key: {type: string}}

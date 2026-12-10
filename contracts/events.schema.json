@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://procureflow.dev/contracts/events.schema.json",
+  "title": "ProcureFlow run event (SignalR 'event' message / GET /api/runs/{id}/events item)",
+  "type": "object",
+  "required": ["event_id", "seq", "type", "run_id", "workspace_id", "ts", "data"],
+  "properties": {
+    "event_id": {"type": "string", "format": "uuid"},
+    "seq": {"type": "integer", "minimum": 1, "description": "Monotonic per run, assigned by Core. Clients detect gaps and call GET /api/runs/{id}/events?after_seq=N."},
+    "type": {"enum": ["run_started","step_started","step_finished","tool_called","tool_result","approval_required","gate_edited","approved","rejected","replanned","committed","run_completed","run_failed"]},
+    "run_id": {"type": "string", "format": "uuid"},
+    "workspace_id": {"type": "string", "format": "uuid"},
+    "ts": {"type": "string", "format": "date-time"},
+    "step_id": {"type": ["string", "null"], "description": "LangGraph node id, e.g. optimize. Null for run-level events."},
+    "data": {"type": "object"}
+  },
+  "oneOf": [
+    {"$ref": "#/$defs/run_started"}, {"$ref": "#/$defs/step_started"}, {"$ref": "#/$defs/step_finished"},
+    {"$ref": "#/$defs/tool_called"}, {"$ref": "#/$defs/tool_result"}, {"$ref": "#/$defs/approval_required"},
+    {"$ref": "#/$defs/gate_edited"}, {"$ref": "#/$defs/approved"}, {"$ref": "#/$defs/rejected"},
+    {"$ref": "#/$defs/replanned"}, {"$ref": "#/$defs/committed"}, {"$ref": "#/$defs/run_completed"},
+    {"$ref": "#/$defs/run_failed"}
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "format": "uuid"},
+    "money": {"type": "integer", "minimum": 0, "description": "IDR, integer rupiah"},
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "item": {
+      "type": "object",
+      "required": ["supplier_id", "product_id", "sku", "quantity", "unit_price", "lead_time_days"],
+      "properties": {
+        "supplier_id": {"$ref": "#/$defs/uuid"}, "supplier_name": {"type": "string"},
+        "product_id": {"$ref": "#/$defs/uuid"}, "sku": {"type": "string", "pattern": "^[A-Z0-9-]{2,32}$"},
+        "quantity": {"type": "integer", "minimum": 0}, "unit_price": {"$ref": "#/$defs/money"},
+        "lead_time_days": {"type": "integer", "minimum": 0}, "line_total": {"$ref": "#/$defs/money"}
+      }
+    },
+    "flag": {
+      "type": "object", "required": ["code", "severity", "message"],
+      "properties": {
+        "code": {"enum": ["PRICE_ANOMALY","NEW_SUPPLIER","NEAR_BUDGET","OVER_BUDGET","SINGLE_SOURCE","LATE_DELIVERY","UNCOVERED_DEMAND","MOQ_VIOLATION","CAPACITY_EXCEEDED"]},
+        "severity": {"enum": ["info", "warn", "high"]}, "message": {"type": "string"},
+        "evidence": {"type": "object"}
+      }
+    },
+    "plan_summary": {
+      "type": "object",
+      "required": ["plan_id", "total_cost", "lead_time_days", "supplier_count", "savings_vs_baseline", "uncovered_qty"],
+      "properties": {
+        "plan_id": {"enum": ["cheapest", "fastest", "balanced", "custom"]},
+        "total_cost": {"$ref": "#/$defs/money"}, "lead_time_days": {"type": "integer", "minimum": 0},
+        "supplier_count": {"type": "integer", "minimum": 0}, "savings_vs_baseline": {"type": "integer"},
+        "uncovered_qty": {"type": "integer", "minimum": 0},
+        "duplicate_of": {"type": ["string", "null"]}
+      }
+    },
+    "plan_graph": {
+      "type": "object", "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {"type": "array", "items": {"type": "object", "required": ["id", "label", "kind"],
+          "properties": {"id": {"type": "string"}, "label": {"type": "string"}, "kind": {"enum": ["llm", "tool", "wait", "gate"]}, "tool": {"type": ["string", "null"]}}}},
+        "edges": {"type": "array", "items": {"type": "object", "required": ["from", "to"], "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}}}}
+      }
+    },
+    "run_started": {"properties": {"type": {"const": "run_started"}, "data": {"type": "object", "required": ["goal", "parsed_spec", "plan_graph"],
+      "properties": {"goal": {"type": "string"},
+        "parsed_spec": {"type": "object", "required": ["budget", "max_lead_time_days", "max_suppliers"],
+          "properties": {"budget": {"$ref": "#/$defs/money"}, "max_lead_time_days": {"type": ["integer", "null"]}, "max_suppliers": {"type": "integer"}, "preferences": {"type": "array", "items": {"type": "string"}}}},
+        "plan_graph": {"$ref": "#/$defs/plan_graph"}}}}},
+    "step_started": {"properties": {"type": {"const": "step_started"}, "data": {"type": "object", "required": ["label", "kind"], "properties": {"label": {"type": "string"}, "kind": {"enum": ["llm", "tool", "wait", "gate"]}}}}},
+    "step_finished": {"properties": {"type": {"const": "step_finished"}, "data": {"type": "object", "required": ["status", "duration_ms"],
+      "properties": {"status": {"enum": ["ok", "skipped", "failed"]}, "duration_ms": {"type": "integer", "minimum": 0}, "rationale": {"type": "string", "description": "One or two sentences, shown under the node in the UI. Never raw chain-of-thought."}}}}},
+    "tool_called": {"properties": {"type": {"const": "tool_called"}, "data": {"type": "object", "required": ["call_id", "tool", "arguments"],
+      "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "tool": {"type": "string"}, "arguments": {"type": "object"}}}}},
+    "tool_result": {"properties": {"type": {"const": "tool_result"}, "data": {"type": "object", "required": ["call_id", "tool", "ok", "duration_ms", "summary"],
+      "properties": {"call_id": {"$ref": "#/$defs/uuid"}, "tool": {"type": "string"}, "ok": {"type": "boolean"}, "duration_ms": {"type": "integer", "minimum": 0},
+        "summary": {"type": "string"}, "preview": {"type": ["object", "null"]},
+        "error": {"type": ["object", "null"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}},
+    "approval_required": {"properties": {"type": {"const": "approval_required"}, "data": {"type": "object",
+      "required": ["gate_id", "sequence_no", "revision", "payload_hash", "selected_plan_id", "plans", "items", "flags", "total"],
+      "properties": {"gate_id": {"$ref": "#/$defs/uuid"}, "sequence_no": {"type": "integer", "minimum": 1}, "revision": {"type": "integer", "minimum": 1},
+        "payload_hash": {"$ref": "#/$defs/hash"}, "selected_plan_id": {"type": "string"},
+        "plans": {"type": "array", "items": {"$ref": "#/$defs/plan_summary"}},
+        "items": {"type": "array", "items": {"$ref": "#/$defs/item"}}, "total": {"$ref": "#/$defs/money"},
+        "flags": {"type": "array", "items": {"$ref": "#/$defs/flag"}}, "budget": {"$ref": "#/$defs/money"}}}}},
+    "gate_edited": {"properties": {"type": {"const": "gate_edited"}, "data": {"type": "object", "required": ["gate_id", "revision", "payload_hash", "previous_hash", "total", "flags"],
+      "properties": {"gate_id": {"$ref": "#/$defs/uuid"}, "revision": {"type": "integer"}, "payload_hash": {"$ref": "#/$defs/hash"}, "previous_hash": {"$ref": "#/$defs/hash"},
+        "total": {"$ref": "#/$defs/money"}, "flags": {"type": "array", "items": {"$ref": "#/$defs/flag"}}}}}},
+    "approved": {"properties": {"type": {"const": "approved"}, "data": {"type": "object", "required": ["gate_id", "payload_hash", "approved_by", "approved_at"],
+      "properties": {"gate_id": {"$ref": "#/$defs/uuid"}, "payload_hash": {"$ref": "#/$defs/hash"}, "approved_by": {"type": "string"}, "approved_at": {"type": "string", "format": "date-time"}}}}},
+    "rejected": {"properties": {"type": {"const": "rejected"}, "data": {"type": "object", "required": ["gate_id", "comment", "rejected_at", "replan_count"],
+      "properties": {"gate_id": {"$ref": "#/$defs/uuid"}, "comment": {"type": "string"}, "rejected_at": {"type": "string", "format": "date-time"}, "replan_count": {"type": "integer", "minimum": 1}}}}},
+    "replanned": {"properties": {"type": {"const": "replanned"}, "data": {"type": "object", "required": ["previous_gate_id", "reason", "constraint_deltas", "reset_nodes"],
+      "properties": {"previous_gate_id": {"$ref": "#/$defs/uuid"}, "reason": {"type": "string"},
+        "constraint_deltas": {"type": "object", "description": "e.g. {\"max_lead_time_days\": {\"from\": 3, \"to\": 2}}"},
+        "reset_nodes": {"type": "array", "items": {"type": "string"}, "description": "Graph nodes to re-run; the UI resets them to idle."}}}}},
+    "committed": {"properties": {"type": {"const": "committed"}, "data": {"type": "object", "required": ["gate_id", "payload_hash", "purchase_orders"],
+      "properties": {"gate_id": {"$ref": "#/$defs/uuid"}, "payload_hash": {"$ref": "#/$defs/hash"},
+        "purchase_orders": {"type": "array", "items": {"type": "object", "required": ["po_id", "po_number", "supplier_id", "total", "status"],
+          "properties": {"po_id": {"$ref": "#/$defs/uuid"}, "po_number": {"type": "string"}, "supplier_id": {"$ref": "#/$defs/uuid"}, "supplier_name": {"type": "string"},
+            "total": {"$ref": "#/$defs/money"}, "status": {"enum": ["committed", "sent", "acknowledged", "failed"]}}}}}}}},
+    "run_completed": {"properties": {"type": {"const": "run_completed"}, "data": {"type": "object", "required": ["summary", "duration_ms"],
+      "properties": {"duration_ms": {"type": "integer"}, "summary": {"type": "object", "required": ["total_spend", "po_count", "savings_vs_baseline"],
+        "properties": {"total_spend": {"$ref": "#/$defs/money"}, "po_count": {"type": "integer"}, "savings_vs_baseline": {"type": "integer"}, "narrative": {"type": "string"}}}}}}},
+    "run_failed": {"properties": {"type": {"const": "run_failed"}, "data": {"type": "object", "required": ["code", "message", "retryable"],
+      "properties": {"code": {"enum": ["OUT_OF_SCOPE","LLM_UNAVAILABLE","TOOL_FAILED","SOLVER_FAILED","QUOTES_TIMEOUT","GATE_EXPIRED","MAX_REPLANS_REACHED","INTERNAL"]},
+        "message": {"type": "string"}, "retryable": {"type": "boolean"}, "failed_step_id": {"type": ["string", "null"]},
+        "suggestions": {"type": "array", "items": {"type": "string"}, "description": "Sample goals shown as chips when code=OUT_OF_SCOPE."}}}}}
+  }
+}

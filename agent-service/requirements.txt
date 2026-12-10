@@ -1,0 +1,17 @@
+# Runtime (pin exact versions after the first successful install: pip freeze > requirements.lock)
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+pydantic-settings>=2.3
+httpx>=0.27
+tenacity>=8.3
+orjson>=3.10
+structlog>=24.1
+# Agent
+langgraph>=0.2
+langgraph-checkpoint-postgres>=2.0
+psycopg[binary,pool]>=3.2
+langchain-core>=0.3
+langchain-anthropic>=0.3
+langchain-openai>=0.2
+redis>=5.0

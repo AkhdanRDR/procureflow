@@ -1,0 +1,23 @@
+# Production overlay for a single Ubuntu VPS:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Caddy terminates TLS (automatic Let's Encrypt) and is the ONLY service reachable from the internet.
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [core-api, supplier-sim]
+  postgres:      {restart: unless-stopped, logging: &log {driver: json-file, options: {max-size: "10m", max-file: "3"}}}
+  redis:         {restart: unless-stopped, logging: *log}
+  core-api:      {restart: unless-stopped, logging: *log}
+  supplier-sim:  {restart: unless-stopped, logging: *log}
+  agent-service: {restart: unless-stopped, logging: *log}
+volumes:
+  caddy_data:
+  caddy_config:

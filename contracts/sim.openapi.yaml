@@ -1,0 +1,62 @@
+openapi: 3.0.3
+info:
+  title: ProcureFlow Supplier Simulator
+  version: 0.1.0
+  description: |
+    Pretends to be N external suppliers. Receives RFQs and POs from Core, answers ASYNCHRONOUSLY by signed webhook
+    (X-Sim-Signature = "sha256=" + hex(HMAC_SHA256(SIM_WEBHOOK_SECRET, X-Sim-Timestamp + "." + rawBody))).
+    Retries failed webhooks 3x (1s, 3s, 9s). Auth on inbound calls: X-Service-Token.
+servers: [{url: "http://localhost:8081"}]
+security: [{serviceToken: []}]
+paths:
+  /healthz:
+    get: {operationId: health, security: [], responses: {"200": {description: OK}}}
+  /rfq:
+    post:
+      operationId: submitRfq
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Rfq"}}}}
+      responses:
+        "202": {description: Accepted; one webhook per supplier will follow, content: {application/json: {schema: {type: object, properties: {accepted_suppliers: {type: integer}}}}}}
+        "422": {description: Invalid RFQ}
+  /purchase-orders:
+    post:
+      operationId: submitPurchaseOrder
+      summary: Idempotent on po_id
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/PoSubmit"}}}}
+      responses:
+        "202": {description: Received; acknowledgement webhook follows, content: {application/json: {schema: {type: object, properties: {status: {type: string, example: received}}}}}}
+  /status:
+    get:
+      operationId: status
+      summary: Read-only feed for the demo side-panel and for sim.<domain> (public, workspace_id required)
+      parameters: [{name: workspace_id, in: query, required: true, schema: {type: string, format: uuid}}]
+      security: []
+      responses:
+        "200": {description: "Recent RFQs, quotes, PO receipts and webhook deliveries", content: {application/json: {schema: {type: object, properties: {rfqs: {type: array, items: {type: object}}, po_receipts: {type: array, items: {type: object}}, deliveries: {type: array, items: {type: object}}}}}}}
+  /admin/profile:
+    put:
+      operationId: setSupplierProfile
+      summary: "Chaos knobs, e.g. make a supplier slow or out of stock live on stage"
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/Profile"}}}}
+      responses:
+        "200": {description: Updated}
+components:
+  securitySchemes:
+    serviceToken: {type: apiKey, in: header, name: X-Service-Token}
+  schemas:
+    Rfq:
+      type: object
+      required: [batch_id, workspace_id, callback_url, items]
+      properties:
+        batch_id: {type: string, format: uuid}
+        workspace_id: {type: string, format: uuid}
+        callback_url: {type: string, format: uri, description: "Core's /webhooks/simulator/quotes"}
+        items: {type: array, items: {type: object, required: [supplier_id, sku, quantity], properties: {supplier_id: {type: string, format: uuid}, sku: {type: string}, quantity: {type: integer}, catalog_price: {type: integer, format: int64}, moq: {type: integer}, capacity: {type: integer}, lead_time_days: {type: integer}}}}
+    PoSubmit:
+      type: object
+      required: [po_id, workspace_id, supplier_id, po_number, callback_url, items, total]
+      properties: {po_id: {type: string, format: uuid}, workspace_id: {type: string, format: uuid}, supplier_id: {type: string, format: uuid}, po_number: {type: string}, callback_url: {type: string, format: uri, description: "Core's /webhooks/simulator/po-ack"}, total: {type: integer, format: int64}, items: {type: array, items: {type: object, properties: {sku: {type: string}, quantity: {type: integer}, unit_price: {type: integer, format: int64}}}}}
+    Profile:
+      type: object
+      required: [workspace_id, supplier_id]
+      properties: {workspace_id: {type: string, format: uuid}, supplier_id: {type: string, format: uuid}, latency_ms_min: {type: integer}, latency_ms_max: {type: integer}, out_of_stock_rate: {type: number}, price_jitter_pct: {type: number}, failure_rate: {type: number}}
