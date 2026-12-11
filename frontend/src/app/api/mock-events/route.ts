@@ -2,12 +2,6 @@ import { NextResponse } from "next/server";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-/** Uses Node.js filesystem APIs (`node:fs/promises`), so Edge runtime is unsupported. */
-export const runtime = "nodejs";
-
-/** Always read the fixture dynamically from disk rather than caching at build time. */
-export const dynamic = "force-dynamic";
-
 /**
  * Fixture path relative to `frontend/` (Next.js `process.cwd()`).
  * Points to the shared monorepo contract fixture at `../contracts/fixtures/golden-run.events.jsonl`.
