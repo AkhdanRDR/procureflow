@@ -22,3 +22,8 @@ playwright-report/
 test-results/
 .DS_Store
 *.log
+.venv/
+.env
+tests/node_modules/
+tests/playwright-report/
+tests/test-results/

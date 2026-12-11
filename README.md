@@ -51,3 +51,41 @@ Without the backend: `NEXT_PUBLIC_USE_MOCK_EVENTS=true npm run dev` replays a re
 pip install jsonschema openapi-spec-validator pyyaml && python scripts/validate_contracts.py
 npx @stoplight/prism-cli mock contracts/core.openapi.yaml -p 4010      # mock Core for frontend / agent work
 ```
+
+## Quick start (clean clone)
+
+Prasyarat: Python 3.11+, Node 18+, Git.
+
+```bash
+git clone <repo-url>
+cd procureflow
+
+cp .env.example .env        # lalu isi nilai yang kosong; JANGAN commit .env
+
+python -m venv .venv
+source .venv/Scripts/activate        # Windows Git Bash
+# source .venv/bin/activate          # Linux / macOS
+python -m pip install -r agent-service/requirements-dev.txt
+python -m pip install -r scripts/requirements.txt
+
+python scripts/validate_contracts.py
+python -m pytest agent-service/tests
+```
+
+### Environment variables
+
+All Variable declarated in `.env.example`.
+
+| Variable | Must | Information |
+|---|---|---|
+| `<NAMA_VARIABEL>` | yes/no | content from `.env.example` |
+| `BASE_URL` | hanya untuk e2e | URL frontend (Vercel) untuk Playwright |
+
+### E2E smoke test (Playwright)
+
+```bash
+cd tests
+npm install
+npx playwright install chromium
+BASE_URL=https://<nama-app>.vercel.app npx playwright test
+```

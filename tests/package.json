@@ -1,0 +1,21 @@
+{
+  "name": "tests",
+  "version": "1.0.0",
+  "description": "Golden path against a deployed URL: create workspace -> start run -> approval card appears -> edit quantity (hash changes) -> reject with comment -> replan -> approve -> POs listed.\r Run: `BASE_URL=https://<vercel-url> npx playwright test`. `db_smoke.sql` checks the database-level HITL guarantees.",
+  "main": "index.js",
+  "scripts": {
+    "test": "playwright test",
+    "e2e": "playwright test",
+    "e2e:report": "playwright show-report"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@playwright/test": "^1.66.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
